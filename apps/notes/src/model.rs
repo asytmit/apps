@@ -6,7 +6,7 @@ pub const MAX_NOTES: usize = 16;
 pub const DATA_MAX: usize = 4000;
 pub const BODY_MAX: usize = 2048;
 pub const BLOB_MAX: usize = 9 + DATA_MAX;
-pub const PAGE_BYTES: usize = 180;
+pub const PAGE_BYTES: usize = 140;
 
 const PACE_MS: u32 = 250;
 const LONGEST_MS: u32 = 60_000;
@@ -222,6 +222,20 @@ impl Model {
         self.status = Status::Syncing;
         self.call.now(now);
         true
+    }
+
+    pub fn set_ble_err(&mut self, rc: i32) {
+        self.running = false;
+        self.call.stop();
+        self.status = Status::Failed;
+        self.err = Line::new();
+        let _ = write!(self.err, "Нет BLE ({})", rc);
+    }
+
+    pub fn set_ui_err(&mut self, step: u8) {
+        self.status = Status::Failed;
+        self.err = Line::new();
+        let _ = write!(self.err, "UI Err {}", step);
     }
 
     pub fn poll(&mut self, now: u32) -> Option<rpc::Msg> {
