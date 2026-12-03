@@ -1,0 +1,4 @@
+name = "Notes"
+summary = "Offline notes and cheat sheets synced via GitHub Gist"
+version = "0.1.0"
+author = "asytmit"
