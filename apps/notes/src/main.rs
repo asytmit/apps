@@ -67,8 +67,9 @@ mod device {
             let r = screen::leave(&mut self.b, old)
                 .and_then(|_| screen::list_view(&mut self.b, &mut flush, self.model))
                 .and_then(|v| self.b.submit(&lv).map(|_| v));
-            if let Ok(v) = r {
-                self.view = View::List(v);
+            match r {
+                Ok(v) => self.view = View::List(v),
+                Err(_) => self.b.clear(),
             }
         }
 
@@ -81,7 +82,11 @@ mod device {
                 .and_then(|v| self.b.submit(&lv).map(|_| v));
             match r {
                 Ok(v) => self.view = View::Read(v),
-                Err(_) => self.list(),
+                Err(_) => {
+                    self.b.clear();
+                    self.view = View::List(ListView { root: ROOT, sync: ROOT, rows: [ROOT; crate::model::MAX_NOTES], n: 0 });
+                    self.list();
+                }
             }
         }
 
@@ -93,9 +98,12 @@ mod device {
             let r = screen::leave(&mut self.b, old)
                 .and_then(|_| screen::clock_view(&mut self.b, &mut flush, h, m, note, page))
                 .and_then(|v| self.b.submit(&lv).map(|_| v));
-            if let Ok(v) = r {
-                self.clock_min = h * 60 + m;
-                self.view = View::Clock(v);
+            match r {
+                Ok(v) => {
+                    self.clock_min = h * 60 + m;
+                    self.view = View::Clock(v);
+                }
+                Err(_) => self.b.clear(),
             }
         }
 
