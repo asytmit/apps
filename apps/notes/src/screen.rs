@@ -51,12 +51,13 @@ fn finish(b: &mut Batch, r: Obj) -> Result<(), LvError> {
     b.flags(r, &[], &[Flag::Hidden])
 }
 
-fn status_text(m: &Model) -> &'static str {
+fn status_text(m: &Model) -> &str {
     match m.status {
         Status::Syncing => "Загрузка...",
         Status::Ask => "Разреши в FMC Companion",
         Status::Denied => "Доступ запрещён в FMC",
         Status::Failed if m.silent() => "Нет связи с телефоном",
+        Status::Failed if !m.err.as_str().is_empty() => m.err.as_str(),
         Status::Failed => "Ошибка загрузки",
         Status::NeedConfig => "Демо (укажи GIST_ID)",
         Status::Ok => "Обновлено",
@@ -142,9 +143,9 @@ pub struct ReadView {
     pub page: usize,
 }
 
-fn nav_btn(b: &mut Batch, r: Obj, text: &str, x: i16, y: i16) -> Result<Obj, LvError> {
+fn nav_btn(b: &mut Batch, r: Obj, text: &str, w: i32, x: i16, y: i16) -> Result<Obj, LvError> {
     let btn = b.create(Class::Btn, r)?;
-    b.size(btn, 120, 56)?;
+    b.size(btn, w, 54)?;
     b.style(btn, Prop::Radius, 0, CIRCLE)?;
     b.style(btn, Prop::BorderWidth, 0, 0)?;
     b.style(btn, Prop::BgColor, 0, ROW_BG)?;
@@ -153,6 +154,7 @@ fn nav_btn(b: &mut Batch, r: Obj, text: &str, x: i16, y: i16) -> Result<Obj, LvE
     b.align(btn, Align::TopMid, x, y)?;
     b.events(btn, &[Ev::Clicked])?;
     let l = b.create(Class::Label, btn)?;
+    b.style(l, Prop::TextFont, 0, F24 as i32)?;
     b.style(l, Prop::TextColor, 0, WHITE)?;
     b.text(l, text)?;
     b.align(l, Align::Center, 0, 0)?;
@@ -170,47 +172,29 @@ pub fn read_view(b: &mut Batch, flush: &mut Flush, m: &Model, note: usize, page:
     } else {
         let _ = title.write_str(raw_t);
     }
-
-    // Тап по заголовку включает маскировку под часы
-    let hide = b.create(Class::Btn, r)?;
-    b.size(hide, 300, 46)?;
-    b.style(hide, Prop::Radius, 0, CIRCLE)?;
-    b.style(hide, Prop::BorderWidth, 0, 0)?;
-    b.style(hide, Prop::BgOpa, 0, 0)?;
-    b.align(hide, Align::TopMid, 0, (stock::TITLE_Y - 4) as i16)?;
-    b.events(hide, &[Ev::Clicked])?;
-    let tl = b.create(Class::Label, hide)?;
-    b.size(tl, 280, 38)?;
-    b.long_mode(tl, LongMode::Dot)?;
+    let tl = label(b, r, title.as_str(), stock::ROW_W - 80, 0, stock::TITLE_Y)?;
     b.style(tl, Prop::TextColor, 0, ACCENT)?;
-    b.text(tl, title.as_str())?;
-    b.align(tl, Align::Center, 0, 0)?;
+    b.long_mode(tl, LongMode::Wrap)?;
 
     let (chunk, total_pages) = model::page_of(m.body(note), page);
     let page = page.min(total_pages.saturating_sub(1));
 
-    // Отдельный flush гарантирует, что chunk до 240 байт точно поместится в Batch
     flush(b)?;
-    let body_lbl = label(b, r, chunk, MSG_W, 0, 96)?;
+    let body_lbl = label(b, r, chunk, MSG_W, 0, 102)?;
     b.style(body_lbl, Prop::TextFont, 0, F24 as i32)?;
     b.style(body_lbl, Prop::TextAlign, 0, 1)?;
     b.long_mode(body_lbl, LongMode::Wrap)?;
 
-    let (mut prev, mut next) = (None, None);
-    if total_pages > 1 {
-        flush(b)?;
-        let mut pg = Line::new();
-        let _ = write!(pg, "{}/{}", page + 1, total_pages);
-        let pl = label(b, r, pg.as_str(), 120, 0, 386)?;
-        b.style(pl, Prop::TextFont, 0, F24 as i32)?;
-        b.style(pl, Prop::TextColor, 0, GREY)?;
-        if page > 0 {
-            prev = Some(nav_btn(b, r, "<", -110, 372)?);
-        }
-        if page + 1 < total_pages {
-            next = Some(nav_btn(b, r, ">", 110, 372)?);
-        }
-    }
+    flush(b)?;
+    let mut pg = Line::new();
+    let _ = write!(pg, "{}/{}", page + 1, total_pages);
+    let pl = label(b, r, pg.as_str(), 120, 0, 342)?;
+    b.style(pl, Prop::TextFont, 0, F24 as i32)?;
+    b.style(pl, Prop::TextColor, 0, GREY)?;
+
+    let hide = nav_btn(b, r, "Часы", 112, 0, 376)?;
+    let prev = if page > 0 { Some(nav_btn(b, r, "<", 84, -108, 376)?) } else { None };
+    let next = if page + 1 < total_pages { Some(nav_btn(b, r, ">", 84, 108, 376)?) } else { None };
 
     finish(b, r)?;
     Ok(ReadView { root: r, hide, prev, next, note, page })
