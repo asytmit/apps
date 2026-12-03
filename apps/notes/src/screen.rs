@@ -10,8 +10,12 @@ const GROUP: usize = 380;
 
 pub type Flush<'a> = dyn FnMut(&mut Batch) -> Result<(), LvError> + 'a;
 
+fn room_n(b: &mut Batch, flush: &mut Flush, need: usize) -> Result<(), LvError> {
+    if b.bytes().len() + need > BUF { flush(b) } else { Ok(()) }
+}
+
 fn room(b: &mut Batch, flush: &mut Flush) -> Result<(), LvError> {
-    if b.bytes().len() + GROUP > BUF { flush(b) } else { Ok(()) }
+    room_n(b, flush, GROUP)
 }
 
 pub fn fonts(b: &mut Batch) -> Result<(), LvError> {
@@ -56,8 +60,8 @@ fn status_text(m: &Model) -> &str {
         Status::Syncing => "Загрузка...",
         Status::Ask => "Разреши в FMC Companion",
         Status::Denied => "Доступ запрещён в FMC",
-        Status::Failed if m.silent() => "Нет связи с телефоном",
         Status::Failed if !m.err.as_str().is_empty() => m.err.as_str(),
+        Status::Failed if m.silent() => "Нет связи с телефоном",
         Status::Failed => "Ошибка загрузки",
         Status::NeedConfig => "Демо (укажи GIST_ID)",
         Status::Ok => "Обновлено",
@@ -154,16 +158,15 @@ fn nav_btn(b: &mut Batch, r: Obj, text: &str, w: i32, x: i16, y: i16) -> Result<
     b.align(btn, Align::TopMid, x, y)?;
     b.events(btn, &[Ev::Clicked])?;
     let l = b.create(Class::Label, btn)?;
-    b.style(l, Prop::TextFont, 0, F24 as i32)?;
     b.style(l, Prop::TextColor, 0, WHITE)?;
     b.text(l, text)?;
     b.align(l, Align::Center, 0, 0)?;
     Ok(btn)
 }
 
-pub fn read_view(b: &mut Batch, flush: &mut Flush, m: &Model, note: usize, page: usize) -> Result<ReadView, LvError> {
-    room(b, flush)?;
-    let r = root(b)?;
+pub fn read_view(b: &mut Batch, flush: &mut Flush, m: &Model, note: usize, page: usize) -> Result<ReadView, u8> {
+    room(b, flush).map_err(|_| 1u8)?;
+    let r = root(b).map_err(|_| 1u8)?;
 
     let mut title = Line::new();
     let raw_t = m.title(note);
@@ -172,31 +175,42 @@ pub fn read_view(b: &mut Batch, flush: &mut Flush, m: &Model, note: usize, page:
     } else {
         let _ = title.write_str(raw_t);
     }
-    let tl = label(b, r, title.as_str(), stock::ROW_W - 80, 0, stock::TITLE_Y)?;
-    b.style(tl, Prop::TextColor, 0, ACCENT)?;
-    b.long_mode(tl, LongMode::Wrap)?;
+    let tl = label(b, r, title.as_str(), stock::ROW_W - 80, 0, stock::TITLE_Y).map_err(|_| 1u8)?;
+    b.style(tl, Prop::TextColor, 0, ACCENT).map_err(|_| 1u8)?;
 
     let (chunk, total_pages) = model::page_of(m.body(note), page);
     let page = page.min(total_pages.saturating_sub(1));
 
-    flush(b)?;
-    let body_lbl = label(b, r, chunk, MSG_W, 0, 102)?;
-    b.style(body_lbl, Prop::TextFont, 0, F24 as i32)?;
-    b.style(body_lbl, Prop::TextAlign, 0, 1)?;
-    b.long_mode(body_lbl, LongMode::Wrap)?;
+    room_n(b, flush, 240).map_err(|_| 2u8)?;
+    let body_lbl = label(b, r, chunk, MSG_W, 0, 102).map_err(|_| 2u8)?;
+    b.style(body_lbl, Prop::TextFont, 0, F24 as i32).map_err(|_| 2u8)?;
+    b.style(body_lbl, Prop::TextAlign, 0, 1).map_err(|_| 2u8)?;
+    b.long_mode(body_lbl, LongMode::Wrap).map_err(|_| 2u8)?;
 
-    flush(b)?;
+    room_n(b, flush, 160).map_err(|_| 3u8)?;
     let mut pg = Line::new();
     let _ = write!(pg, "{}/{}", page + 1, total_pages);
-    let pl = label(b, r, pg.as_str(), 120, 0, 342)?;
-    b.style(pl, Prop::TextFont, 0, F24 as i32)?;
-    b.style(pl, Prop::TextColor, 0, GREY)?;
+    let pl = label(b, r, pg.as_str(), 120, 0, 342).map_err(|_| 3u8)?;
+    b.style(pl, Prop::TextFont, 0, F24 as i32).map_err(|_| 3u8)?;
+    b.style(pl, Prop::TextColor, 0, GREY).map_err(|_| 3u8)?;
 
-    let hide = nav_btn(b, r, "Часы", 112, 0, 376)?;
-    let prev = if page > 0 { Some(nav_btn(b, r, "<", 84, -108, 376)?) } else { None };
-    let next = if page + 1 < total_pages { Some(nav_btn(b, r, ">", 84, 108, 376)?) } else { None };
+    room_n(b, flush, 180).map_err(|_| 4u8)?;
+    let hide = nav_btn(b, r, "Часы", 112, 0, 376).map_err(|_| 4u8)?;
+    let prev = if page > 0 {
+        room_n(b, flush, 180).map_err(|_| 4u8)?;
+        Some(nav_btn(b, r, "<", 84, -108, 376).map_err(|_| 4u8)?)
+    } else {
+        None
+    };
+    let next = if page + 1 < total_pages {
+        room_n(b, flush, 180).map_err(|_| 4u8)?;
+        Some(nav_btn(b, r, ">", 84, 108, 376).map_err(|_| 4u8)?)
+    } else {
+        None
+    };
 
-    finish(b, r)?;
+    room_n(b, flush, 100).map_err(|_| 5u8)?;
+    finish(b, r).map_err(|_| 5u8)?;
     Ok(ReadView { root: r, hide, prev, next, note, page })
 }
 
@@ -247,7 +261,7 @@ mod tests {
         Batch::with_buf(Box::leak(Box::new([0; BUF])))
     }
 
-    fn run<T>(t: &mut Table, b: &mut Batch, build: impl FnOnce(&mut Batch, &mut Flush) -> Result<T, LvError>) -> T {
+    fn run<T>(t: &mut Table, b: &mut Batch, build: impl FnOnce(&mut Batch, &mut Flush) -> T) -> T {
         let mut flush = |b: &mut Batch| -> Result<(), LvError> {
             assert_eq!(lvcmd::validate(b.bytes(), t, FONTS), Ok(()));
             for r in lvcmd::records(b.bytes()) {
@@ -256,7 +270,7 @@ mod tests {
             b.clear();
             Ok(())
         };
-        let out = build(b, &mut flush).unwrap();
+        let out = build(b, &mut flush);
         flush(b).unwrap();
         out
     }
@@ -269,15 +283,15 @@ mod tests {
         let mut b = batch();
 
         let lv = run(&mut t, &mut b, |b, f| {
-            theme(b)?;
-            list_view(b, f, &m)
+            theme(b).unwrap();
+            list_view(b, f, &m).unwrap()
         });
-        run(&mut t, &mut b, |b, _| leave(b, lv.root));
+        run(&mut t, &mut b, |b, _| leave(b, lv.root).unwrap());
 
-        let rv = run(&mut t, &mut b, |b, f| read_view(b, f, &m, 0, 0));
-        run(&mut t, &mut b, |b, _| leave(b, rv.root));
+        let rv = run(&mut t, &mut b, |b, f| read_view(b, f, &m, 0, 0).unwrap());
+        run(&mut t, &mut b, |b, _| leave(b, rv.root).unwrap());
 
-        let cv = run(&mut t, &mut b, |b, f| clock_view(b, f, 12, 30, 0, 0));
-        run(&mut t, &mut b, |b, _| leave(b, cv.root));
+        let cv = run(&mut t, &mut b, |b, f| clock_view(b, f, 12, 30, 0, 0).unwrap());
+        run(&mut t, &mut b, |b, _| leave(b, cv.root).unwrap());
     }
 }
