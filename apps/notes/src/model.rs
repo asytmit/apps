@@ -52,10 +52,6 @@ impl Line {
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
-
-    pub fn clear(&mut self) {
-        self.len = 0;
-    }
 }
 
 impl Write for Line {
@@ -132,6 +128,24 @@ pub struct Model {
     stage: [u8; DATA_MAX],
     stage_len: usize,
     body: Body,
+}
+
+fn make_span(raw: &[u8], title_start: u16, title_len: u16, body_start: usize, body_end: usize) -> NoteSpan {
+    let b_a = body_start.min(raw.len());
+    let b_b = body_end.min(raw.len()).max(b_a);
+    let s = core::str::from_utf8(&raw[b_a..b_b]).unwrap_or("");
+    let trimmed = s.trim();
+    let off = if trimmed.is_empty() {
+        b_a
+    } else {
+        trimmed.as_ptr() as usize - raw.as_ptr() as usize
+    };
+    NoteSpan {
+        title_start,
+        title_len,
+        body_start: off as u16,
+        body_len: trimmed.len() as u16,
+    }
 }
 
 impl Model {
@@ -296,10 +310,13 @@ impl Model {
 
     pub fn reparse(&mut self) {
         self.n = 0;
-        let text = core::str::from_utf8(&self.raw[..self.raw_len]).unwrap_or("");
+        let raw = &self.raw[..self.raw_len];
+        let Ok(text) = core::str::from_utf8(raw) else { return };
         if text.trim().is_empty() {
             return;
         }
+        let mut spans = [NoteSpan { title_start: 0, title_len: 0, body_start: 0, body_len: 0 }; MAX_NOTES];
+        let mut n = 0usize;
         let mut cur_title: Option<(u16, u16)> = None;
         let mut body_start = 0usize;
         let mut pos = 0usize;
@@ -312,61 +329,38 @@ impl Model {
             let clean = line.strip_suffix('\r').unwrap_or(line);
             if let Some(rest) = clean.strip_prefix("===") {
                 if let Some((ts, tl)) = cur_title {
-                    self.push_note(ts, tl, body_start, line_start);
-                    if self.n >= MAX_NOTES {
-                        return;
+                    if n < MAX_NOTES {
+                        spans[n] = make_span(raw, ts, tl, body_start, line_start);
+                        n += 1;
                     }
                 } else if line_start > 0 && !text[..line_start].trim().is_empty() {
-                    self.push_synthetic("Заметка 1", 0, line_start);
-                    if self.n >= MAX_NOTES {
-                        return;
+                    if n < MAX_NOTES {
+                        spans[n] = make_span(raw, 0, 0, 0, line_start);
+                        n += 1;
                     }
                 }
+                if n >= MAX_NOTES {
+                    break;
+                }
                 let trimmed = rest.trim();
-                let t_off = trimmed.as_ptr() as usize - text.as_ptr() as usize;
+                let t_off = trimmed.as_ptr() as usize - raw.as_ptr() as usize;
                 cur_title = Some((t_off as u16, trimmed.len() as u16));
-                body_start = pos.min(self.raw_len);
+                body_start = pos.min(raw.len());
             }
         }
 
-        if let Some((ts, tl)) = cur_title {
-            self.push_note(ts, tl, body_start, self.raw_len);
-        } else {
-            self.push_synthetic("Заметка 1", 0, self.raw_len);
-        }
-    }
-
-    fn push_note(&mut self, title_start: u16, title_len: u16, body_start: usize, body_end: usize) {
-        if self.n >= MAX_NOTES {
-            return;
-        }
-        let s = core::str::from_utf8(&self.raw[body_start.min(self.raw_len)..body_end.min(self.raw_len)]).unwrap_or("");
-        let trimmed = s.trim();
-        let b_start = if trimmed.is_empty() {
-            body_start.min(self.raw_len)
-        } else {
-            trimmed.as_ptr() as usize - self.raw.as_ptr() as usize
-        };
-        self.spans[self.n] = NoteSpan {
-            title_start,
-            title_len,
-            body_start: b_start as u16,
-            body_len: trimmed.len() as u16,
-        };
-        self.n += 1;
-    }
-
-    fn push_synthetic(&mut self, fallback: &str, body_start: usize, body_end: usize) {
-        let _ = fallback;
-        self.push_note(0, 0, body_start, body_end);
-        if self.n > 0 {
-            let i = self.n - 1;
-            if self.spans[i].title_len == 0 {
-                // empty title_len renders as "Заметка" in UI
-                self.spans[i].title_start = 0;
-                self.spans[i].title_len = 0;
+        if n < MAX_NOTES {
+            if let Some((ts, tl)) = cur_title {
+                spans[n] = make_span(raw, ts, tl, body_start, raw.len());
+                n += 1;
+            } else {
+                spans[n] = make_span(raw, 0, 0, 0, raw.len());
+                n += 1;
             }
         }
+
+        self.spans = spans;
+        self.n = n;
     }
 
     pub fn save(&self, out: &mut [u8; BLOB_MAX]) -> usize {
