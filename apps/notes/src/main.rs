@@ -78,12 +78,15 @@ mod device {
             let mut flush = |b: &mut Batch| b.submit(&lv);
             let old = self.root();
             let r = screen::leave(&mut self.b, old)
+                .map_err(|_| 0u8)
+                .and_then(|_| self.b.submit(&lv).map_err(|_| 0u8))
                 .and_then(|_| screen::read_view(&mut self.b, &mut flush, self.model, note, page))
-                .and_then(|v| self.b.submit(&lv).map(|_| v));
+                .and_then(|v| self.b.submit(&lv).map_err(|_| 6u8).map(|_| v));
             match r {
                 Ok(v) => self.view = View::Read(v),
-                Err(_) => {
+                Err(step) => {
                     self.b.clear();
+                    self.model.set_ui_err(step);
                     self.view = View::List(ListView { root: ROOT, sync: ROOT, rows: [ROOT; crate::model::MAX_NOTES], n: 0 });
                     self.list();
                 }
@@ -151,8 +154,20 @@ mod device {
         let mut msg = [0u8; MSG_MAX];
         loop {
             if !paused {
+                let was_silent = app.model.silent();
                 if let Some(req) = app.model.poll(api.now()) {
-                    api.send(&req);
+                    let rc = api.send(&req) as i32;
+                    if rc < 0 && rc != -11 {
+                        app.model.set_ble_err(rc);
+                        if let View::List(_) = app.view {
+                            app.list();
+                        }
+                    }
+                }
+                if !was_silent && app.model.silent() {
+                    if let View::List(_) = app.view {
+                        app.list();
+                    }
                 }
                 if let View::Clock(v) = app.view {
                     let (h, m) = hhmm(api);
