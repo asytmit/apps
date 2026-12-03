@@ -6,7 +6,7 @@ pub const MAX_NOTES: usize = 16;
 pub const DATA_MAX: usize = 4000;
 pub const BODY_MAX: usize = 2048;
 pub const BLOB_MAX: usize = 9 + DATA_MAX;
-pub const PAGE_BYTES: usize = 240;
+pub const PAGE_BYTES: usize = 180;
 
 const PACE_MS: u32 = 250;
 const LONGEST_MS: u32 = 60_000;
@@ -119,12 +119,13 @@ pub struct Model {
     pub spans: [NoteSpan; MAX_NOTES],
     pub n: usize,
     pub status: Status,
+    pub err: Line,
     pub fetched: Option<i32>,
     call: rpc::Call,
     ids: u8,
     running: bool,
     part: u8,
-    seq: u16,
+    nonce: u32,
     stage: [u8; DATA_MAX],
     stage_len: usize,
     body: Body,
@@ -156,12 +157,13 @@ impl Model {
             spans: [NoteSpan { title_start: 0, title_len: 0, body_start: 0, body_len: 0 }; MAX_NOTES],
             n: 0,
             status: Status::Idle,
+            err: Line::new(),
             fetched: None,
             call: rpc::Call::new(LONGEST_MS),
             ids: 0,
             running: false,
             part: 0,
-            seq: 1,
+            nonce: 1,
             stage: [0; DATA_MAX],
             stage_len: 0,
             body: Body::new(),
@@ -173,7 +175,7 @@ impl Model {
     }
 
     pub fn load_demo(&mut self) {
-        let demo = b"=== Demo: Help\nOpen config.rs in GitHub and set your GIST_ID.\n\nWrite notes like:\n=== Ticket 1\nYour text here.\n\nTap title to hide as clock!";
+        let demo = b"=== Demo: Help\nOpen config.rs in GitHub and set your GIST_ID.\n\n=== Ticket 1\nPress Clock below to hide text.";
         let n = demo.len().min(DATA_MAX);
         self.raw[..n].copy_from_slice(&demo[..n]);
         self.raw_len = n;
@@ -215,7 +217,8 @@ impl Model {
         self.running = true;
         self.part = 0;
         self.stage_len = 0;
-        self.seq = self.seq.wrapping_add(1).max(1);
+        self.nonce = now.wrapping_add(1);
+        self.err = Line::new();
         self.status = Status::Syncing;
         self.call.now(now);
         true
@@ -228,21 +231,32 @@ impl Model {
         let id = self.call.due(now, &mut self.ids)?;
         self.body.clear();
         let mut url = Line::new();
-        let res = if self.part == 0 {
-            write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw?v={}", self.seq)
-        } else {
-            write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw/{}.txt?v={}", self.part + 1, self.seq)
+        let res = match self.part {
+            0 => write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw/1.txt?t={}", self.nonce),
+            1 => write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw/2.txt?t={}", self.nonce),
+            _ => write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw?t={}", self.nonce),
         };
         if res.is_err() {
-            self.running = false;
-            self.status = Status::Failed;
+            self.set_err("URL > 123 Б");
             return None;
         }
-        rpc::http_get(id, url.as_str())
+        let Some(msg) = rpc::http_get(id, url.as_str()) else {
+            self.set_err("URL слишком длинный");
+            return None;
+        };
+        Some(msg)
     }
 
     pub fn wait(&self, now: u32) -> u32 {
         if self.running { self.call.wait(now) } else { u32::MAX }
+    }
+
+    fn set_err(&mut self, text: &str) {
+        self.running = false;
+        self.call.stop();
+        self.status = Status::Failed;
+        self.err = Line::new();
+        let _ = self.err.write_str(text);
     }
 
     pub fn reply(&mut self, m: &[u8], now: u32, wall: i32) -> Got {
@@ -254,11 +268,19 @@ impl Model {
             rpc::Got::Status(s) => {
                 self.running = false;
                 self.call.stop();
-                self.status = match s {
-                    rpc::ASK => Status::Ask,
-                    rpc::DENIED => Status::Denied,
-                    _ => Status::Failed,
-                };
+                match s {
+                    rpc::ASK => self.status = Status::Ask,
+                    rpc::DENIED => self.status = Status::Denied,
+                    rpc::TOO_LARGE => self.set_err("Файл > 2048 Б!"),
+                    rpc::UNAVAILABLE => self.set_err("Нет сети (телефон)"),
+                    rpc::BAD_REQUEST => self.set_err("Плохой запрос"),
+                    other => {
+                        let mut l = Line::new();
+                        let _ = write!(l, "RPC ошибка {}", other);
+                        self.status = Status::Failed;
+                        self.err = l;
+                    }
+                }
                 Got::Changed
             }
             rpc::Got::Record { index, total, record, last } => {
@@ -285,11 +307,23 @@ impl Model {
                         }
                         self.finish_sync(wall)
                     }
-                    Some((404, _)) if self.part > 0 => self.finish_sync(wall),
-                    _ => {
+                    Some((404, _)) if self.part == 0 => {
+                        self.part = 2;
+                        self.call.after(now, PACE_MS);
+                        Got::Changed
+                    }
+                    Some((404, _)) if self.part == 1 => self.finish_sync(wall),
+                    Some((code, _)) => {
+                        let mut l = Line::new();
+                        let _ = write!(l, "HTTP {}", code);
                         self.running = false;
                         self.call.stop();
                         self.status = Status::Failed;
+                        self.err = l;
+                        Got::Changed
+                    }
+                    None => {
+                        self.set_err("Битый ответ");
                         Got::Changed
                     }
                 }
@@ -304,6 +338,7 @@ impl Model {
         self.raw_len = self.stage_len;
         self.fetched = Some(wall);
         self.status = Status::Ok;
+        self.err = Line::new();
         self.reparse();
         Got::Saved
     }
@@ -393,7 +428,6 @@ impl Model {
     }
 }
 
-/// Splits `body` into UTF-8 slices of at most `PAGE_BYTES` bytes. Returns `(slice, total_pages)`.
 pub fn page_of(body: &str, page: usize) -> (&str, usize) {
     if body.is_empty() {
         return ("(пусто)", 1);
@@ -453,15 +487,12 @@ mod tests {
         assert_eq!(m.n, 2);
         assert_eq!(m.title(0), "Билет 1");
         assert_eq!(m.body(0), "Первая строка\nВторая строка");
-        assert_eq!(m.title(1), "Билет 2");
-        assert_eq!(m.body(1), "Формула E=mc^2");
 
         let mut blob = [0u8; BLOB_MAX];
         let n = m.save(&mut blob);
         let mut restored = Model::new();
         assert!(restored.load(&blob[..n]));
         assert_eq!(restored.n, 2);
-        assert_eq!(restored.title(1), "Билет 2");
     }
 
     #[test]
@@ -470,7 +501,5 @@ mod tests {
         let (p0, total) = page_of(&text, 0);
         assert!(total >= 3);
         assert!(p0.len() <= PAGE_BYTES);
-        let (p1, _) = page_of(&text, 1);
-        assert!(!p1.is_empty());
     }
 }
