@@ -2,11 +2,12 @@ use crate::config::{GIST_ID, GIST_USER};
 use companion_rpc as rpc;
 use core::fmt::Write;
 
-pub const MAX_NOTES: usize = 16;
-pub const DATA_MAX: usize = 4000;
+pub const MAX_NOTES: usize = 32;
+pub const MAX_FILES: u8 = 8;
+pub const DATA_MAX: usize = 12_000;
 pub const BODY_MAX: usize = 2048;
 pub const BLOB_MAX: usize = 9 + DATA_MAX;
-pub const PAGE_BYTES: usize = 140;
+pub const PAGE_BYTES: usize = 120;
 
 const PACE_MS: u32 = 250;
 const LONGEST_MS: u32 = 60_000;
@@ -62,6 +63,10 @@ impl Write for Line {
         self.len += cut.len();
         if cut.len() < s.len() { Err(core::fmt::Error) } else { Ok(()) }
     }
+}
+
+pub fn safe_text(s: &str) -> &str {
+    rpc::utf8_cut(s.as_bytes(), 120)
 }
 
 struct Body {
@@ -124,9 +129,8 @@ pub struct Model {
     call: rpc::Call,
     ids: u8,
     running: bool,
-    part: u8,
+    pub part: u8,
     nonce: u32,
-    stage: [u8; DATA_MAX],
     stage_len: usize,
     body: Body,
 }
@@ -164,7 +168,6 @@ impl Model {
             running: false,
             part: 0,
             nonce: 1,
-            stage: [0; DATA_MAX],
             stage_len: 0,
             body: Body::new(),
         }
@@ -174,8 +177,12 @@ impl Model {
         !GIST_ID.is_empty() && GIST_ID != "REPLACE_WITH_YOUR_GIST_ID"
     }
 
+    pub fn bytes_used(&self) -> usize {
+        self.raw_len
+    }
+
     pub fn load_demo(&mut self) {
-        let demo = b"=== Demo: Help\nOpen config.rs in GitHub and set your GIST_ID.\n\n=== Ticket 1\nPress Clock below to hide text.";
+        let demo = b"=== Demo: Help\nSet GIST_ID in config.rs.\n\n=== Ticket 1\nUse 1.txt..8.txt in your Gist (up to 2000B each).";
         let n = demo.len().min(DATA_MAX);
         self.raw[..n].copy_from_slice(&demo[..n]);
         self.raw_len = n;
@@ -245,10 +252,10 @@ impl Model {
         let id = self.call.due(now, &mut self.ids)?;
         self.body.clear();
         let mut url = Line::new();
-        let res = match self.part {
-            0 => write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw/1.txt?t={}", self.nonce),
-            1 => write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw/2.txt?t={}", self.nonce),
-            _ => write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw?t={}", self.nonce),
+        let res = if self.part == 255 {
+            write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw?t={}", self.nonce)
+        } else {
+            write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw/{}.txt?t={}", self.part + 1, self.nonce)
         };
         if res.is_err() {
             self.set_err("URL > 123 Б");
@@ -273,7 +280,7 @@ impl Model {
         let _ = self.err.write_str(text);
     }
 
-    pub fn reply(&mut self, m: &[u8], now: u32, wall: i32) -> Got {
+    pub fn reply(&mut self, m: &[u8], now: u32, wall: i32, stage_blob: &mut [u8; BLOB_MAX]) -> Got {
         if !self.running {
             return Got::Nothing;
         }
@@ -285,7 +292,12 @@ impl Model {
                 match s {
                     rpc::ASK => self.status = Status::Ask,
                     rpc::DENIED => self.status = Status::Denied,
-                    rpc::TOO_LARGE => self.set_err("Файл > 2048 Б!"),
+                    rpc::TOO_LARGE => {
+                        let mut l = Line::new();
+                        let _ = write!(l, "{}.txt > 2048 Б!", self.part + 1);
+                        self.status = Status::Failed;
+                        self.err = l;
+                    }
                     rpc::UNAVAILABLE => self.set_err("Нет сети (телефон)"),
                     rpc::BAD_REQUEST => self.set_err("Плохой запрос"),
                     other => {
@@ -304,29 +316,32 @@ impl Model {
                 }
                 match self.body.ok() {
                     Some((200, chunk)) => {
+                        let stage = &mut stage_blob[9..9 + DATA_MAX];
                         let valid = rpc::utf8_cut(chunk, chunk.len()).as_bytes();
                         if self.stage_len > 0 && self.stage_len < DATA_MAX {
-                            self.stage[self.stage_len] = b'\n';
+                            stage[self.stage_len] = b'\n';
                             self.stage_len += 1;
                         }
                         let copy_n = valid.len().min(DATA_MAX - self.stage_len);
                         let valid_fit = rpc::utf8_cut(valid, copy_n).as_bytes();
-                        self.stage[self.stage_len..self.stage_len + valid_fit.len()].copy_from_slice(valid_fit);
+                        stage[self.stage_len..self.stage_len + valid_fit.len()].copy_from_slice(valid_fit);
                         self.stage_len += valid_fit.len();
 
-                        if self.part == 0 && self.stage_len < DATA_MAX {
-                            self.part = 1;
+                        if self.part != 255 && self.part + 1 < MAX_FILES && self.stage_len < DATA_MAX {
+                            self.part += 1;
                             self.call.after(now, PACE_MS);
                             return Got::Changed;
                         }
-                        self.finish_sync(wall)
+                        self.finish_sync(wall, stage_blob)
                     }
                     Some((404, _)) if self.part == 0 => {
-                        self.part = 2;
+                        self.part = 255;
                         self.call.after(now, PACE_MS);
                         Got::Changed
                     }
-                    Some((404, _)) if self.part == 1 => self.finish_sync(wall),
+                    Some((404, _)) if self.part > 0 && self.part < MAX_FILES => {
+                        self.finish_sync(wall, stage_blob)
+                    }
                     Some((code, _)) => {
                         let mut l = Line::new();
                         let _ = write!(l, "HTTP {}", code);
@@ -345,10 +360,10 @@ impl Model {
         }
     }
 
-    fn finish_sync(&mut self, wall: i32) -> Got {
+    fn finish_sync(&mut self, wall: i32, stage_blob: &[u8; BLOB_MAX]) -> Got {
         self.running = false;
         self.call.stop();
-        self.raw[..self.stage_len].copy_from_slice(&self.stage[..self.stage_len]);
+        self.raw[..self.stage_len].copy_from_slice(&stage_blob[9..9 + self.stage_len]);
         self.raw_len = self.stage_len;
         self.fetched = Some(wall);
         self.status = Status::Ok;
@@ -510,10 +525,11 @@ mod tests {
     }
 
     #[test]
-    fn paginates_cyrillic_without_splitting_utf8() {
-        let text = "Очень длинный текст шпаргалки на русском языке, который повторяется много раз. ".repeat(10);
+    fn paginates_cyrillic_under_128_bytes() {
+        let text = "Очень длинный текст шпаргалки на русском языке про Вторую мировую войну. ".repeat(10);
         let (p0, total) = page_of(&text, 0);
-        assert!(total >= 3);
+        assert!(total >= 5);
+        assert!(p0.len() <= 128);
         assert!(p0.len() <= PAGE_BYTES);
     }
 }
