@@ -1,4 +1,4 @@
-use crate::model::{self, Line, MAX_NOTES, Model, Status};
+use crate::model::{self, Line, MAX_NOTES, Model, Status, safe_text};
 use cmf_wp2_app::lv::*;
 use cmf_wp2_app::stock::{self, ACCENT, BLACK, CIRCLE, GREY, ROW_BG, ROW_PRESSED, SCREEN, WHITE};
 use core::fmt::Write;
@@ -42,7 +42,7 @@ fn root(b: &mut Batch) -> Result<Obj, LvError> {
 fn label(b: &mut Batch, parent: Obj, text: &str, w: i32, x: i16, y: i32) -> Result<Obj, LvError> {
     let l = b.create(Class::Label, parent)?;
     b.size(l, w, CONTENT)?;
-    b.text(l, text)?;
+    b.text(l, safe_text(text))?;
     b.align(l, Align::TopMid, x, y as i16)?;
     Ok(l)
 }
@@ -55,18 +55,21 @@ fn finish(b: &mut Batch, r: Obj) -> Result<(), LvError> {
     b.flags(r, &[], &[Flag::Hidden])
 }
 
-fn status_text(m: &Model) -> &str {
-    match m.status {
-        Status::Syncing => "Загрузка...",
-        Status::Ask => "Разреши в FMC Companion",
-        Status::Denied => "Доступ запрещён в FMC",
-        Status::Failed if !m.err.as_str().is_empty() => m.err.as_str(),
-        Status::Failed if m.silent() => "Нет связи с телефоном",
-        Status::Failed => "Ошибка загрузки",
-        Status::NeedConfig => "Демо (укажи GIST_ID)",
-        Status::Ok => "Обновлено",
-        Status::Idle => "Обновить с телефона",
-    }
+fn status_text(m: &Model) -> Line {
+    let mut l = Line::new();
+    let _ = match m.status {
+        Status::Syncing if m.part == 255 => l.write_str("Загрузка..."),
+        Status::Syncing => write!(l, "Загрузка #{}/8...", m.part + 1),
+        Status::Ask => l.write_str("Разреши в FMC Companion"),
+        Status::Denied => l.write_str("Доступ запрещён в FMC"),
+        Status::Failed if !m.err.as_str().is_empty() => l.write_str(m.err.as_str()),
+        Status::Failed if m.silent() => l.write_str("Нет связи с телефоном"),
+        Status::Failed => l.write_str("Ошибка загрузки"),
+        Status::NeedConfig => l.write_str("Демо (укажи GIST_ID)"),
+        Status::Ok => write!(l, "Ок: {} Б ({} шт)", m.bytes_used(), m.n),
+        Status::Idle => l.write_str("Обновить с телефона"),
+    };
+    l
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,7 +99,8 @@ pub fn list_view(b: &mut Batch, flush: &mut Flush, m: &Model) -> Result<ListView
     let sl = b.create(Class::Label, sync)?;
     b.style(sl, Prop::TextFont, 0, F24 as i32)?;
     b.style(sl, Prop::TextColor, 0, if m.status == Status::Syncing { ACCENT } else { WHITE })?;
-    b.text(sl, status_text(m))?;
+    let st = status_text(m);
+    b.text(sl, safe_text(st.as_str()))?;
     b.align(sl, Align::Center, 0, 0)?;
     y += 56 + stock::ROW_GAP;
 
@@ -128,7 +132,7 @@ pub fn list_view(b: &mut Batch, flush: &mut Flush, m: &Model) -> Result<ListView
         b.size(lbl, stock::ROW_W - 56, 40)?;
         b.long_mode(lbl, LongMode::Dot)?;
         b.style(lbl, Prop::TextAlign, 0, 1)?;
-        b.text(lbl, title.as_str())?;
+        b.text(lbl, safe_text(title.as_str()))?;
         b.align(lbl, Align::LeftMid, 28, 0)?;
         y += ROW_H + stock::ROW_GAP;
     }
@@ -159,7 +163,7 @@ fn nav_btn(b: &mut Batch, r: Obj, text: &str, w: i32, x: i16, y: i16) -> Result<
     b.events(btn, &[Ev::Clicked])?;
     let l = b.create(Class::Label, btn)?;
     b.style(l, Prop::TextColor, 0, WHITE)?;
-    b.text(l, text)?;
+    b.text(l, safe_text(text))?;
     b.align(l, Align::Center, 0, 0)?;
     Ok(btn)
 }
@@ -181,7 +185,7 @@ pub fn read_view(b: &mut Batch, flush: &mut Flush, m: &Model, note: usize, page:
     let (chunk, total_pages) = model::page_of(m.body(note), page);
     let page = page.min(total_pages.saturating_sub(1));
 
-    room_n(b, flush, 240).map_err(|_| 2u8)?;
+    room_n(b, flush, 220).map_err(|_| 2u8)?;
     let body_lbl = label(b, r, chunk, MSG_W, 0, 102).map_err(|_| 2u8)?;
     b.style(body_lbl, Prop::TextFont, 0, F24 as i32).map_err(|_| 2u8)?;
     b.style(body_lbl, Prop::TextAlign, 0, 1).map_err(|_| 2u8)?;
