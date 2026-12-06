@@ -179,14 +179,19 @@ pub fn read_view(b: &mut Batch, flush: &mut Flush, m: &Model, note: usize, page:
     } else {
         let _ = title.write_str(raw_t);
     }
-    let tl = label(b, r, title.as_str(), stock::ROW_W - 80, 0, stock::TITLE_Y).map_err(|_| 1u8)?;
+    let tl = b.create(Class::Label, r).map_err(|_| 1u8)?;
+    b.size(tl, stock::ROW_W - 96, 36).map_err(|_| 1u8)?;
+    b.long_mode(tl, LongMode::Dot).map_err(|_| 1u8)?;
+    b.style(tl, Prop::TextFont, 0, F24 as i32).map_err(|_| 1u8)?;
     b.style(tl, Prop::TextColor, 0, ACCENT).map_err(|_| 1u8)?;
+    b.text(tl, safe_text(title.as_str())).map_err(|_| 1u8)?;
+    b.align(tl, Align::TopMid, 0, stock::TITLE_Y as i16).map_err(|_| 1u8)?;
 
     let (chunk, total_pages) = model::page_of(m.body(note), page);
     let page = page.min(total_pages.saturating_sub(1));
 
     room_n(b, flush, 220).map_err(|_| 2u8)?;
-    let body_lbl = label(b, r, chunk, MSG_W, 0, 102).map_err(|_| 2u8)?;
+    let body_lbl = label(b, r, chunk, MSG_W, 0, 96).map_err(|_| 2u8)?;
     b.style(body_lbl, Prop::TextFont, 0, F24 as i32).map_err(|_| 2u8)?;
     b.style(body_lbl, Prop::TextAlign, 0, 1).map_err(|_| 2u8)?;
     b.long_mode(body_lbl, LongMode::Wrap).map_err(|_| 2u8)?;
