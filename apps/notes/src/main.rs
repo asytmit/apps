@@ -190,7 +190,8 @@ mod device {
                 RESUME => paused = false,
                 MESSAGE => {
                     while let Some(m) = api.recv(&mut msg) {
-                        let got = app.model.reply(m, api.now(), wall_min(api));
+                        let blob = unsafe { &mut *addr_of_mut!(STORE) };
+                        let got = app.model.reply(m, api.now(), wall_min(api), blob);
                         if got == Got::Saved {
                             app.save();
                         }
