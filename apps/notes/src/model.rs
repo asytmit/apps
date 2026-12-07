@@ -1,15 +1,16 @@
-use crate::config::{GIST_ID, GIST_USER};
 use companion_rpc as rpc;
 use core::fmt::Write;
 
 pub const MAX_NOTES: usize = 32;
 pub const MAX_FILES: u8 = 8;
-pub const DATA_MAX: usize = 12_000;
-pub const BODY_MAX: usize = 2048;
+pub const DATA_MAX: usize = 16_000;
+pub const SAVE_MAX: usize = 3_950;
+pub const BODY_MAX: usize = 2_400;
 pub const BLOB_MAX: usize = 9 + DATA_MAX;
 pub const PAGE_BYTES: usize = 120;
 
-const PACE_MS: u32 = 250;
+const KEYS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+const PACE_MS: u32 = 120;
 const LONGEST_MS: u32 = 60_000;
 const MAGIC: &[u8; 2] = b"NT";
 const VERSION: u8 = 1;
@@ -71,26 +72,26 @@ pub fn safe_text(s: &str) -> &str {
 
 struct Body {
     buf: [u8; BODY_MAX],
-    head: Option<rpc::HttpHead>,
+    len: Option<u16>,
     end: usize,
     bad: bool,
 }
 
 impl Body {
     const fn new() -> Self {
-        Self { buf: [0; BODY_MAX], head: None, end: 0, bad: false }
+        Self { buf: [0; BODY_MAX], len: None, end: 0, bad: false }
     }
 
     fn clear(&mut self) {
-        self.head = None;
+        self.len = None;
         self.end = 0;
         self.bad = false;
     }
 
     fn put(&mut self, index: u8, total: u8, record: &[u8]) {
         if index == 0 {
-            self.head = rpc::HttpHead::decode(record);
-            self.bad |= self.head.is_none();
+            self.len = rpc::storage_length(record);
+            self.bad |= self.len.is_none();
             return;
         }
         let at = (index as usize - 1) * rpc::RECORD_MAX;
@@ -104,17 +105,9 @@ impl Body {
         self.end = self.end.max(to);
     }
 
-    fn ok(&self) -> Option<(u16, &[u8])> {
-        let h = self.head?;
-        let n = h.length as usize;
-        if self.bad {
-            return None;
-        }
-        if h.code == 200 && n == self.end {
-            Some((200, &self.buf[..n]))
-        } else {
-            Some((h.code, &[]))
-        }
+    fn ok(&self) -> Option<&[u8]> {
+        let n = self.len? as usize;
+        (!self.bad && n == self.end).then(|| &self.buf[..n])
     }
 }
 
@@ -130,7 +123,6 @@ pub struct Model {
     ids: u8,
     running: bool,
     pub part: u8,
-    nonce: u32,
     stage_len: usize,
     body: Body,
 }
@@ -167,14 +159,13 @@ impl Model {
             ids: 0,
             running: false,
             part: 0,
-            nonce: 1,
             stage_len: 0,
             body: Body::new(),
         }
     }
 
     pub fn configured() -> bool {
-        !GIST_ID.is_empty() && GIST_ID != "REPLACE_WITH_YOUR_GIST_ID"
+        true
     }
 
     pub fn bytes_used(&self) -> usize {
@@ -182,7 +173,7 @@ impl Model {
     }
 
     pub fn load_demo(&mut self) {
-        let demo = b"=== Demo: Help\nSet GIST_ID in config.rs.\n\n=== Ticket 1\nUse 1.txt..8.txt in your Gist (up to 2000B each).";
+        let demo = b"=== Demo\nOpen FMC Companion -> Notes on your phone, add notes, and tap Update here.";
         let n = demo.len().min(DATA_MAX);
         self.raw[..n].copy_from_slice(&demo[..n]);
         self.raw_len = n;
@@ -214,17 +205,12 @@ impl Model {
     }
 
     pub fn start_sync(&mut self, now: u32) -> bool {
-        if !Self::configured() {
-            self.status = Status::NeedConfig;
-            return false;
-        }
         if self.running && !self.silent() {
             return false;
         }
         self.running = true;
         self.part = 0;
         self.stage_len = 0;
-        self.nonce = now.wrapping_add(1);
         self.err = Line::new();
         self.status = Status::Syncing;
         self.call.now(now);
@@ -251,21 +237,8 @@ impl Model {
         }
         let id = self.call.due(now, &mut self.ids)?;
         self.body.clear();
-        let mut url = Line::new();
-        let res = if self.part == 255 {
-            write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw?t={}", self.nonce)
-        } else {
-            write!(url, "https://gist.githubusercontent.com/{GIST_USER}/{GIST_ID}/raw/{}.txt?t={}", self.part + 1, self.nonce)
-        };
-        if res.is_err() {
-            self.set_err("URL > 123 Б");
-            return None;
-        }
-        let Some(msg) = rpc::http_get(id, url.as_str()) else {
-            self.set_err("URL слишком длинный");
-            return None;
-        };
-        Some(msg)
+        let key = KEYS[(self.part as usize).min(KEYS.len() - 1)];
+        rpc::storage_get(id, key)
     }
 
     pub fn wait(&self, now: u32) -> u32 {
@@ -286,20 +259,21 @@ impl Model {
         }
         match self.call.take(m) {
             rpc::Got::Nothing => Got::Nothing,
+            rpc::Got::Status(rpc::OK) => {
+                if self.part == 0 {
+                    self.set_err("Пусто в FMC -> Заметки");
+                    Got::Changed
+                } else {
+                    self.finish_sync(wall, stage_blob)
+                }
+            }
             rpc::Got::Status(s) => {
                 self.running = false;
                 self.call.stop();
                 match s {
                     rpc::ASK => self.status = Status::Ask,
                     rpc::DENIED => self.status = Status::Denied,
-                    rpc::TOO_LARGE => {
-                        let mut l = Line::new();
-                        let _ = write!(l, "{}.txt > 2048 Б!", self.part + 1);
-                        self.status = Status::Failed;
-                        self.err = l;
-                    }
-                    rpc::UNAVAILABLE => self.set_err("Нет сети (телефон)"),
-                    rpc::BAD_REQUEST => self.set_err("Плохой запрос"),
+                    rpc::UNAVAILABLE => self.set_err("Нет ответа телефона"),
                     other => {
                         let mut l = Line::new();
                         let _ = write!(l, "RPC ошибка {}", other);
@@ -315,7 +289,7 @@ impl Model {
                     return Got::Nothing;
                 }
                 match self.body.ok() {
-                    Some((200, chunk)) => {
+                    Some(chunk) => {
                         let stage = &mut stage_blob[9..9 + DATA_MAX];
                         let valid = rpc::utf8_cut(chunk, chunk.len()).as_bytes();
                         if self.stage_len > 0 && self.stage_len < DATA_MAX {
@@ -327,29 +301,12 @@ impl Model {
                         stage[self.stage_len..self.stage_len + valid_fit.len()].copy_from_slice(valid_fit);
                         self.stage_len += valid_fit.len();
 
-                        if self.part != 255 && self.part + 1 < MAX_FILES && self.stage_len < DATA_MAX {
+                        if self.part + 1 < MAX_FILES && self.stage_len < DATA_MAX {
                             self.part += 1;
                             self.call.after(now, PACE_MS);
                             return Got::Changed;
                         }
                         self.finish_sync(wall, stage_blob)
-                    }
-                    Some((404, _)) if self.part == 0 => {
-                        self.part = 255;
-                        self.call.after(now, PACE_MS);
-                        Got::Changed
-                    }
-                    Some((404, _)) if self.part > 0 && self.part < MAX_FILES => {
-                        self.finish_sync(wall, stage_blob)
-                    }
-                    Some((code, _)) => {
-                        let mut l = Line::new();
-                        let _ = write!(l, "HTTP {}", code);
-                        self.running = false;
-                        self.call.stop();
-                        self.status = Status::Failed;
-                        self.err = l;
-                        Got::Changed
                     }
                     None => {
                         self.set_err("Битый ответ");
@@ -434,9 +391,10 @@ impl Model {
         out[..2].copy_from_slice(MAGIC);
         out[2] = VERSION;
         out[3..7].copy_from_slice(&self.fetched.unwrap_or(0).to_le_bytes());
-        let n = self.raw_len.min(DATA_MAX);
+        let fit = rpc::utf8_cut(&self.raw[..self.raw_len], SAVE_MAX).as_bytes();
+        let n = fit.len();
         out[7..9].copy_from_slice(&(n as u16).to_le_bytes());
-        out[9..9 + n].copy_from_slice(&self.raw[..n]);
+        out[9..9 + n].copy_from_slice(fit);
         9 + n
     }
 
