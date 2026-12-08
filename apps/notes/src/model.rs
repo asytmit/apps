@@ -2,15 +2,15 @@ use companion_rpc as rpc;
 use core::fmt::Write;
 
 pub const MAX_NOTES: usize = 32;
-pub const MAX_FILES: u8 = 8;
-pub const DATA_MAX: usize = 16_000;
+pub const MAX_FILES: u8 = 11;
+pub const DATA_MAX: usize = 10_000;
 pub const SAVE_MAX: usize = 3_950;
-pub const BODY_MAX: usize = 2_400;
+pub const BODY_MAX: usize = 1_200;
 pub const BLOB_MAX: usize = 9 + DATA_MAX;
 pub const PAGE_BYTES: usize = 120;
 
-const KEYS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
-const PACE_MS: u32 = 120;
+const KEYS: [&str; 11] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"];
+const PACE_MS: u32 = 180;
 const LONGEST_MS: u32 = 60_000;
 const MAGIC: &[u8; 2] = b"NT";
 const VERSION: u8 = 1;
